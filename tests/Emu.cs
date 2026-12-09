@@ -49,6 +49,9 @@ public static class Emu
     static Mapper mainMap, sdMap;
     static Plain plain;
     static bool mapperCfg;
+    static bool passCfg, fmCfg = true;
+    static int dispRegWrites, dispRegAtIdle = -1;
+    static byte[] psgReg = new byte[16], opll = new byte[64]; static int psgSel, opllSel, psgVolMax, fmKeyOns;
 
     static byte[] vram = new byte[0x20000];
     static int vptr, latch = -1;
@@ -95,11 +98,15 @@ public static class Emu
     {
         byte[] bin = File.ReadAllBytes(args[0]);
         string outDir = args[1];
-        mapperCfg = args.Length < 3 || args[2] == "mapper";
-        vramFault = !mapperCfg;     // マッパーのない本体では VRAM を 1 か所壊しておく
-        string sfx = mapperCfg ? "" : "-plain";
+        string cfg = args.Length < 3 ? "mapper" : args[2];
+        mapperCfg = cfg == "mapper";
+        passCfg = cfg.StartsWith("pass");     // pass = 壊れたところのない 64KB 機 (FM なし)、passfm = FM あり
+        fmCfg = cfg != "pass";
+        vramFault = cfg == "plain";     // マッパーのない本体では VRAM を 1 か所壊しておく
+        psgReg[7] = 0xB8;
+        string sfx = mapperCfg ? "" : "-" + cfg;
         int start = bin[1] | bin[2] << 8, end = bin[3] | bin[4] << 8, exec = bin[5] | bin[6] << 8;
-        Console.WriteLine("CYBERMEM.BIN: {0:X4}-{1:X4} exec {2:X4} ({3} bytes), machine = {4}", start, end, exec, bin.Length - 7, mapperCfg ? "mapper" : "plain");
+        Console.WriteLine("CYBERMEM.BIN: {0:X4}-{1:X4} exec {2:X4} ({3} bytes), machine = {4}", start, end, exec, bin.Length - 7, cfg);
 
         // ---- 本体を組み立てる
         for (int p = 0; p < 4; p++) for (int s = 0; s < 4; s++) slots[p, s] = new Empty();
@@ -113,7 +120,7 @@ public static class Emu
         var disk = new Rom(); disk.Fill(0x4000, 0x4000, 4); disk.D[0x4000] = (byte)'A'; disk.D[0x4001] = (byte)'B'; slots[3, 2] = disk;
         var fm = new Rom(); fm.Fill(0x4000, 0x4000, 5); fm.D[0x4000] = (byte)'A'; fm.D[0x4001] = (byte)'B';
         for (int i = 0; i < 8; i++) fm.D[0x4018 + i] = (byte)"APRLOPLL"[i];
-        slots[3, 3] = fm;
+        if (fmCfg) slots[3, 3] = fm;
         if (mapperCfg)
         {
             mainMap = new Mapper(4, 10); slots[3, 0] = mainMap;
@@ -171,6 +178,7 @@ public static class Emu
                         Render(Path.Combine(outDir, "preview-ready" + sfx + ".png"));
                         ReportDetect();
                         before = Snapshot();
+                        dispRegAtIdle = dispRegWrites;
                         state = 1; stateFrame = frame;
                     }
                     break;
@@ -196,6 +204,7 @@ public static class Emu
                             Check((vreg[2] & 0x20) == 0, "テストのあとはページ 0 を表示");
                             { int nz = 0; for (int a = 0xD400; a < 0x20000; a++) if (vram[a] != 0) nz++; Check(nz == 0, "テストのあとは画面の外の VRAM を 0 に戻す (0 でない " + nz + " バイト)"); }
                             CheckResults(before);
+                            Check(dispRegWrites == dispRegAtIdle, "テスト中は表示の位置・同期の VDP レジスタ (R#9, R#18, R#23) を書かない (" + (dispRegWrites - dispRegAtIdle) + " 回)");
                             if (Environment.GetEnvironmentVariable("PROF") == "1") { var labs = new List<KeyValuePair<int,string>>(); foreach (var kv in syms) if (!kv.Key.Contains(".") && kv.Value >= 0x9000 && kv.Value < 0xC000) labs.Add(new KeyValuePair<int,string>(kv.Value, kv.Key)); labs.Sort((x, y) => x.Key.CompareTo(y.Key)); var tot = new Dictionary<string,int>(); int all = 0; foreach (var kv in prof) { string nm = kv.Key < 0x9000 ? "BIOS/other" : "?"; foreach (var l in labs) { if (l.Key <= kv.Key) nm = l.Value; else break; } int t0; tot.TryGetValue(nm, out t0); tot[nm] = t0 + kv.Value; all += kv.Value; } var lst = new List<KeyValuePair<string,int>>(tot); lst.Sort((x, y) => y.Value.CompareTo(x.Value)); for (int i = 0; i < Math.Min(14, lst.Count); i++) Console.WriteLine(string.Format("  prof {0,-14} {1,5:F1}%", lst[i].Key, lst[i].Value * 100.0 / all)); }
                             pal4BeforeTheme = PalRgb(4);
                             state = 3; stateFrame = frame;
@@ -324,6 +333,7 @@ public static class Emu
         else
         {
             int fu = Peek16(Sym("ferr_unit"));
+            if (passCfg) { Check(errs == 0 && stat.ToString() == "1111" + "11111111", "誤りなし: 全部 OK (" + errs + ")"); return; }
             Check(errs == 3, "VRAM の誤り 3 回 (AA, 00, アドレス でビット 2 が 1 のまま) (" + errs + ")");
             Check((Read(fu) & 0x7F) == 6 && Read(fu + 2) == 5 && Peek16(Sym("ferr_off")) == 0x1A3F && Read(Sym("ferr_w")) == 0xAA && Read(Sym("ferr_r")) == 0xAE,
                 string.Format("最初の誤り = VRAM +15A3F W:AA R:AE (block {0} +{1:X4} W:{2:X2} R:{3:X2})", Read(fu + 2), Peek16(Sym("ferr_off")), Read(Sym("ferr_w")), Read(Sym("ferr_r"))));
@@ -382,6 +392,7 @@ public static class Emu
             case 0xA8: return a8;
             case 0xA9: { int row = ppiC & 15; return row < 11 ? (byte)~keys[row] : (byte)0xFF; }
             case 0xAA: return ppiC;
+            case 0xA2: return psgReg[psgSel];
             case 0x98: return vram[vptr++ & 0x1FFFF];
             case 0x99:
                 latch = -1;
@@ -421,6 +432,10 @@ public static class Emu
                     break;
                 }
             case 0xFC: case 0xFD: case 0xFE: case 0xFF: Mapper.Reg[p - 0xFC] = v; break;
+            case 0xA0: psgSel = v & 15; break;
+            case 0xA1: psgReg[psgSel] = v; if (psgSel == 8 && (v & 15) > psgVolMax) psgVolMax = v & 15; break;
+            case 0x7C: opllSel = v & 63; break;
+            case 0x7D: if (opllSel == 0x20 && (v & 0x10) != 0 && (opll[0x20] & 0x10) == 0) fmKeyOns++; opll[opllSel] = v; break;
         }
     }
 
@@ -445,6 +460,7 @@ public static class Emu
     static void SetReg(int r, byte v)
     {
         vreg[r] = v;
+        if (r == 9 || r == 18 || r == 23) dispRegWrites++;
         if (r == 16) palPtr = (v & 15) * 2;
         if (r == 44 && lmmcLeft > 0)
         {
