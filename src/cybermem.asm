@@ -1,5 +1,5 @@
 ; ===========================================================================
-;  MEMCHK.BIN  -  MSX MEMORY CHECKER (MSX2 以上 / SCREEN 7)
+;  CYBERMEM.BIN  -  CYBERMEM: MSX のメモリを KB で見せて調べる (MSX2 以上 / SCREEN 7)
 ;
 ;  メモリの容量を「バンク数」ではなく KB でそのまま見せ、MEMTEST のような読み書きの確認もする。
 ;   - すべてのスロット・拡張スロットを調べ、RAM (メモリマッパー / 普通の RAM) を見つけて KB で表示
@@ -158,7 +158,7 @@ MAXDEV      equ 6
         endm
 
         org     9000h - 7
-        output  "build/MEMCHK.BIN"
+        output  "build/CYBERMEM.BIN"
         db      0FEh
         dw      9000h
         dw      prog_end - 1
@@ -1298,62 +1298,114 @@ test_16k:
         jr      c,.l
         ret
 
-; HL = 256 バイトの先頭 (L = 0)。退避 -> 2 つのパターンで書いて読む -> 戻す
+; HL = 256 バイトの先頭 (L = 0)。退避 -> 書く (1) -> 読んで確かめながら (2) を書く -> (2) を確かめる -> 戻す
+;  (2) は (1) の反転。ループは 16 回ずつ展開して速くしている
 test_chunk:
         ld      (t_chunk),hl
         ld      de,BUF
-        ld      bc,256
-        ldir
+        call    copy256
         ld      hl,(t_chunk)
         ld      a,(pat_kind)
         or      a
         jr      nz,.addr
         ld      a,(pat1)
         call    fv_const
-        ld      a,(pat2)
-        call    fv_const
         jr      .rest
 .addr:  ld      c,0
         call    fv_addr
-        ld      c,0FFh
-        call    fv_addr
 .rest:  ld      hl,BUF
         ld      de,(t_chunk)
+        ; そのまま copy256 へ
+
+; HL -> DE に 256 バイト (LDI x 16 x 16)
+copy256:
         ld      bc,256
-        ldir
+.l:
+        rept    16
+        ldi
+        endr
+        jp      pe,.l
         ret
 
+; A = 値 (55 / 00)。(1) = A、(2) = A の反転
 fv_const:
-        ld      b,0
-.f:     ld      (hl),a
-        inc     l
-        djnz    .f
-.v:     cp      (hl)
-        jr      nz,.e
-.n:     inc     l
-        djnz    .v
-        ret
-.e:     call    rec_err
-        jr      .n
-
-fv_addr:
-        ld      b,0
-.f:     ld      a,l
-        xor     h
-        xor     c
+        ld      c,a
+        cpl
+        ld      d,a                     ; D = (2)
+        ld      a,c
+        ld      b,16
+.f:
+        rept    16
         ld      (hl),a
         inc     l
-        djnz    .f
-.v:     ld      a,l
-        xor     h
-        xor     c
+        endr
+        dec     b
+        jp      nz,.f
+        ld      e,d                     ; 書く値 (2) を E に
+        ld      b,16
+.v:
+        rept    16
         cp      (hl)
-        jr      nz,.e
-.n:     inc     l
-        djnz    .v
+        call    nz,rec_err
+        ld      (hl),e
+        inc     l
+        endr
+        dec     b
+        jp      nz,.v
+        ld      a,d
+        ld      b,16
+.v2:
+        rept    16
+        cp      (hl)
+        call    nz,rec_err
+        inc     l
+        endr
+        dec     b
+        jp      nz,.v2
         ret
-.e:     call    rec_err
-        jr      .n
+
+; C = 0。(1) = 位置 xor H、(2) = その反転 (場所ごとに違う値)
+fv_addr:
+        ld      a,h
+        xor     c
+        ld      d,a                     ; D = (1) の H の分
+        cpl
+        ld      e,a                     ; E = (2) の H の分
+        ld      b,16
+.f:
+        rept    16
+        ld      a,l
+        xor     d
+        ld      (hl),a
+        inc     l
+        endr
+        dec     b
+        jp      nz,.f
+        ld      b,16
+.v:
+        rept    16
+        ld      a,l
+        xor     d
+        cp      (hl)
+        call    nz,rec_err
+        cpl
+        ld      (hl),a
+        inc     l
+        endr
+        dec     b
+        jp      nz,.v
+        ld      b,16
+.v2:
+        rept    16
+        ld      a,l
+        xor     e
+        cp      (hl)
+        call    nz,rec_err
+        inc     l
+        endr
+        dec     b
+        jp      nz,.v2
+        ret
 
 ; 誤り: A = 書いた値, (HL) = 読めた値
 rec_err:
@@ -1838,8 +1890,8 @@ draw_all:
         cp      212
         jr      c,.gy
         ; 見出し
-        TEXT    24, 8, C_WHITE, "MEMORY CHECKER"
-        TEXT    144, 8, C_DIM, "V1.0"
+        TEXT    24, 8, C_WHITE, "CYBERMEM"
+        TEXT    96, 8, C_DIM, "V1.0"
         ld      hl,s_ready
         ld      a,C_ACC2
         call    status
@@ -3387,7 +3439,7 @@ std_pal:
         PAL 5,5,5
         PAL 7,7,7
 
-s_novram:   db "MEMORY CHECKER needs 128KB VRAM (SCREEN 7).", 13, 10, 0
+s_novram:   db "CYBERMEM needs 128KB VRAM (SCREEN 7).", 13, 10, 0
 s_opll:     db "OPLL"
 s_ready:    db ">> SYSTEM READY", 0
 s_scan:     db ">> SCANNING...", 0

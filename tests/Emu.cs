@@ -1,9 +1,9 @@
-// MEMCHK.BIN を Z80 エミュレータで動かして確認する。
+// CYBERMEM.BIN を Z80 エミュレータで動かして確認する。
 //  - スロット (拡張スロット)、メモリマッパー (ポート FCh-FFh)、VDP (SCREEN 7 の LMMV / LMMC / LINE、CPU からの VRAM の読み書き) を模擬
 //  - 本体: "mapper" = HB-F1XV + SD Mapper 風 (3-0 に 64KB マッパー、2-3 に 512KB マッパー。2-3 のセグメント 12 の +0A3F はビット 3 が 1 のまま壊れている)
 //          "plain"  = マッパーのない 64KB (3-0)
 //  - 起動 -> SPACE でテスト -> 終わったら C で配色 -> ESC で BASIC に戻る。途中の画面を PNG に描き出す
-//  usage: Emu.exe <MEMCHK.BIN> <出力フォルダ> <mapper|plain>
+//  usage: Emu.exe <CYBERMEM.BIN> <出力フォルダ> <mapper|plain>
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -99,7 +99,7 @@ public static class Emu
         vramFault = !mapperCfg;     // マッパーのない本体では VRAM を 1 か所壊しておく
         string sfx = mapperCfg ? "" : "-plain";
         int start = bin[1] | bin[2] << 8, end = bin[3] | bin[4] << 8, exec = bin[5] | bin[6] << 8;
-        Console.WriteLine("MEMCHK.BIN: {0:X4}-{1:X4} exec {2:X4} ({3} bytes), machine = {4}", start, end, exec, bin.Length - 7, mapperCfg ? "mapper" : "plain");
+        Console.WriteLine("CYBERMEM.BIN: {0:X4}-{1:X4} exec {2:X4} ({3} bytes), machine = {4}", start, end, exec, bin.Length - 7, mapperCfg ? "mapper" : "plain");
 
         // ---- 本体を組み立てる
         for (int p = 0; p < 4; p++) for (int s = 0; s < 4; s++) slots[p, s] = new Empty();
@@ -153,9 +153,11 @@ public static class Emu
         int lastFrame = -1;
         int pal4BeforeTheme = -1;
         int passFrame = -1;
+        var prof = new Dictionary<int, int>();
         while (cpu.PC != Sentinel)
         {
             cpu.Step();
+            if (state == 2 && (steps % 61) == 0) { int pc0 = cpu.PC; int c0; prof.TryGetValue(pc0, out c0); prof[pc0] = c0 + 1; }
             if (cpu.Cycles >= nextFrame) { nextFrame += FrameCycles; frame++; frameFlag = true; }
             if (++steps > 900000000) { Console.WriteLine("timeout PC=" + cpu.PC.ToString("X4") + " state " + state); return 1; }
             if (frame == lastFrame) continue;
@@ -188,10 +190,12 @@ public static class Emu
                         if (Read(Sym("test_end")) == 1 && atIdle)
                         {
                             Render(Path.Combine(outDir, "preview-done" + sfx + ".png"));
+                            Console.WriteLine("test time: " + (frame - stateFrame) + " frames (" + ((frame - stateFrame) / 60.0).ToString("F1") + " s)");
                             Check(passFrame >= 0 && frame - passFrame >= 150, "終わったら PASS / FAIL を出して間をおく (" + (passFrame < 0 ? -1 : frame - passFrame) + " フレーム)");
                             Check(visWrites == 0, "VRAM テスト中も表示中の画面には書かない (" + visWrites + " バイト)");
                             Check((vreg[2] & 0x20) == 0, "テストのあとはページ 0 を表示");
                             CheckResults(before);
+                            if (Environment.GetEnvironmentVariable("PROF") == "1") { var labs = new List<KeyValuePair<int,string>>(); foreach (var kv in syms) if (!kv.Key.Contains(".") && kv.Value >= 0x9000 && kv.Value < 0xC000) labs.Add(new KeyValuePair<int,string>(kv.Value, kv.Key)); labs.Sort((x, y) => x.Key.CompareTo(y.Key)); var tot = new Dictionary<string,int>(); int all = 0; foreach (var kv in prof) { string nm = kv.Key < 0x9000 ? "BIOS/other" : "?"; foreach (var l in labs) { if (l.Key <= kv.Key) nm = l.Value; else break; } int t0; tot.TryGetValue(nm, out t0); tot[nm] = t0 + kv.Value; all += kv.Value; } var lst = new List<KeyValuePair<string,int>>(tot); lst.Sort((x, y) => y.Value.CompareTo(x.Value)); for (int i = 0; i < Math.Min(14, lst.Count); i++) Console.WriteLine(string.Format("  prof {0,-14} {1,5:F1}%", lst[i].Key, lst[i].Value * 100.0 / all)); }
                             pal4BeforeTheme = PalRgb(4);
                             state = 3; stateFrame = frame;
                         }
@@ -333,7 +337,7 @@ public static class Emu
         if (syms == null)
         {
             syms = new Dictionary<string, int>();
-            foreach (var line in File.ReadAllLines("build/memchk.sym"))
+            foreach (var line in File.ReadAllLines("build/cybermem.sym"))
             {
                 var m = System.Text.RegularExpressions.Regex.Match(line, @"^(\S+?):?\s+EQU\s+0x([0-9A-Fa-f]+)");
                 if (m.Success) syms[m.Groups[1].Value] = Convert.ToInt32(m.Groups[2].Value, 16);
