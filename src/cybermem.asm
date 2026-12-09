@@ -1193,6 +1193,7 @@ run_test:
         ld      a,(ypage)               ; ページ 1 を表示中なら戻す
         or      a
         call    nz,view_p0
+        call    vr_clean
         call    center_idle
         call    draw_slots
         ld      hl,s_abort
@@ -1298,7 +1299,7 @@ test_16k:
         jr      c,.l
         ret
 
-; HL = 256 バイトの先頭 (L = 0)。退避 -> 書く (1) -> 読んで確かめながら (2) を書く -> (2) を確かめる -> 戻す
+; HL = 256 バイトの先頭 (L = 0)。退避 -> (1) を全部書いて全部読む -> (2) を全部書いて全部読む -> 戻す
 ;  (2) は (1) の反転。ループは 16 回ずつ展開して速くしている
 test_chunk:
         ld      (t_chunk),hl
@@ -1310,8 +1311,12 @@ test_chunk:
         jr      nz,.addr
         ld      a,(pat1)
         call    fv_const
+        cpl
+        call    fv_const
         jr      .rest
-.addr:  ld      c,0
+.addr:  ld      a,h
+        call    fv_addr
+        cpl
         call    fv_addr
 .rest:  ld      hl,BUF
         ld      de,(t_chunk)
@@ -1327,84 +1332,51 @@ copy256:
         jp      pe,.l
         ret
 
-; A = 値 (55 / 00)。(1) = A、(2) = A の反転
+; A = 値。256 バイトに書いて、全部読んで確かめる (A はそのまま)
 fv_const:
-        ld      c,a
-        cpl
-        ld      d,a                     ; D = (2)
-        ld      a,c
         ld      b,16
 .f:
         rept    16
         ld      (hl),a
         inc     l
         endr
-        dec     b
-        jp      nz,.f
-        ld      e,d                     ; 書く値 (2) を E に
+        djnz    .f
         ld      b,16
 .v:
         rept    16
         cp      (hl)
         call    nz,rec_err
-        ld      (hl),e
+        inc     l
+        endr
+        dec     b
+        jp      nz,.v
+        ret
+
+; A = H または その反転。値 = 位置 xor A (場所ごとに違う値)。A はそのまま
+fv_addr:
+        ld      d,a
+        ld      b,16
+.f:
+        rept    16
+        ld      a,l
+        xor     d
+        ld      (hl),a
+        inc     l
+        endr
+        dec     b
+        jp      nz,.f
+        ld      b,16
+.v:
+        rept    16
+        ld      a,l
+        xor     d
+        cp      (hl)
+        call    nz,rec_err
         inc     l
         endr
         dec     b
         jp      nz,.v
         ld      a,d
-        ld      b,16
-.v2:
-        rept    16
-        cp      (hl)
-        call    nz,rec_err
-        inc     l
-        endr
-        dec     b
-        jp      nz,.v2
-        ret
-
-; C = 0。(1) = 位置 xor H、(2) = その反転 (場所ごとに違う値)
-fv_addr:
-        ld      a,h
-        xor     c
-        ld      d,a                     ; D = (1) の H の分
-        cpl
-        ld      e,a                     ; E = (2) の H の分
-        ld      b,16
-.f:
-        rept    16
-        ld      a,l
-        xor     d
-        ld      (hl),a
-        inc     l
-        endr
-        dec     b
-        jp      nz,.f
-        ld      b,16
-.v:
-        rept    16
-        ld      a,l
-        xor     d
-        cp      (hl)
-        call    nz,rec_err
-        cpl
-        ld      (hl),a
-        inc     l
-        endr
-        dec     b
-        jp      nz,.v
-        ld      b,16
-.v2:
-        rept    16
-        ld      a,l
-        xor     e
-        cp      (hl)
-        call    nz,rec_err
-        inc     l
-        endr
-        dec     b
-        jp      nz,.v2
         ret
 
 ; 誤り: A = 書いた値, (HL) = 読めた値
@@ -1486,9 +1458,26 @@ vram_unit:
         ld      a,0FFh
         call    vr_lines
 .end:   ld      a,(ix+U_ARG)
+        cp      7
+        jp      z,vr_clean              ; 最後のブロックのあと: 画面の外を 0 に戻す
         cp      3
         ret     nz
         jp      view_p0
+
+; 画面の外 (ページ 0 のライン 212-255 とページ 1) を 0 で塗り、テスト前と同じ状態に戻す
+;  (テストの模様が残ったままだと、実機で終わったあとに画面が揺れた)
+vr_clean:
+        xor     a
+        ld      (vr_val),a
+        ld      hl,212
+        ld      b,44
+        call    vr_hmmv
+        ld      hl,256
+        ld      b,128
+        call    vr_hmmv
+        ld      hl,384
+        ld      b,128
+        jp      vr_hmmv
 
 ; A = 値 (55/AA/00/FF)。64 ラインをまとめて塗ってから 1 ラインずつ調べる
 vr_const:

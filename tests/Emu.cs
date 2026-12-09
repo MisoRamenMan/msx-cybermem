@@ -194,6 +194,7 @@ public static class Emu
                             Check(passFrame >= 0 && frame - passFrame >= 150, "終わったら PASS / FAIL を出して間をおく (" + (passFrame < 0 ? -1 : frame - passFrame) + " フレーム)");
                             Check(visWrites == 0, "VRAM テスト中も表示中の画面には書かない (" + visWrites + " バイト)");
                             Check((vreg[2] & 0x20) == 0, "テストのあとはページ 0 を表示");
+                            { int nz = 0; for (int a = 0xD400; a < 0x20000; a++) if (vram[a] != 0) nz++; Check(nz == 0, "テストのあとは画面の外の VRAM を 0 に戻す (0 でない " + nz + " バイト)"); }
                             CheckResults(before);
                             if (Environment.GetEnvironmentVariable("PROF") == "1") { var labs = new List<KeyValuePair<int,string>>(); foreach (var kv in syms) if (!kv.Key.Contains(".") && kv.Value >= 0x9000 && kv.Value < 0xC000) labs.Add(new KeyValuePair<int,string>(kv.Value, kv.Key)); labs.Sort((x, y) => x.Key.CompareTo(y.Key)); var tot = new Dictionary<string,int>(); int all = 0; foreach (var kv in prof) { string nm = kv.Key < 0x9000 ? "BIOS/other" : "?"; foreach (var l in labs) { if (l.Key <= kv.Key) nm = l.Value; else break; } int t0; tot.TryGetValue(nm, out t0); tot[nm] = t0 + kv.Value; all += kv.Value; } var lst = new List<KeyValuePair<string,int>>(tot); lst.Sort((x, y) => y.Value.CompareTo(x.Value)); for (int i = 0; i < Math.Min(14, lst.Count); i++) Console.WriteLine(string.Format("  prof {0,-14} {1,5:F1}%", lst[i].Key, lst[i].Value * 100.0 / all)); }
                             pal4BeforeTheme = PalRgb(4);
