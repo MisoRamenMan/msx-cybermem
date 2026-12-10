@@ -2,7 +2,7 @@
 
 [English](README.md) | **日本語**
 
-バージョン 1.0 — ディスクイメージは [Releases](https://github.com/MisoRamenMan/msx-cybermem/releases) からダウンロードできます。
+バージョン 1.0.1 — ディスクイメージは [Releases](https://github.com/MisoRamenMan/msx-cybermem/releases) からダウンロードできます。
 
 MSX2 以降で動く、メモリ容量が一目でわかるメモリチェッカーです。マッパーのセグメント数やバンク数を頭で計算しなくても、「本体 64KB」「カートリッジ 512KB」のように容量を KB で表示し、MEMTEST のようなパターンでのチェックもできます。
 画面は SCREEN 7 (512×212) の近未来的な HUD 風デザインです。実機の Sony HB-F1XV (MSX2+) で動作を確認しました。
