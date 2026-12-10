@@ -50,6 +50,7 @@ public static class Emu
     static Plain plain;
     static bool mapperCfg;
     static bool passCfg, fmCfg = true;
+    static bool sofaCfg;
     static int dispRegWrites, dispRegAtIdle = -1;
     static byte[] psgReg = new byte[16], opll = new byte[64]; static int psgSel, opllSel, psgVolMax, fmKeyOns;
 
@@ -100,8 +101,9 @@ public static class Emu
         string outDir = args[1];
         string cfg = args.Length < 3 ? "mapper" : args[2];
         mapperCfg = cfg == "mapper";
-        passCfg = cfg.StartsWith("pass");     // pass = 壊れたところのない 64KB 機 (FM なし)、passfm = FM あり
-        fmCfg = cfg != "pass";
+        sofaCfg = cfg == "sofarun";          // FS-A1MK2 + SofaRun: 本体 RAM 64KB は 3-0、システムのページ 2/3 は 2-3 のマッパー
+        passCfg = cfg.StartsWith("pass") || sofaCfg;     // pass = 壊れたところのない 64KB 機 (FM なし)、passfm = FM あり
+        fmCfg = cfg != "pass" && !sofaCfg;
         vramFault = cfg == "plain";     // マッパーのない本体では VRAM を 1 か所壊しておく
         psgReg[7] = 0xB8;
         string sfx = mapperCfg ? "" : "-" + cfg;
@@ -129,18 +131,27 @@ public static class Emu
             sdMap = new Mapper(32, 11); slots[2, 3] = sdMap;
             sdMap.FaultAt = 12 << 14 | 0x0A3F; sdMap.FaultOr = 0x08;
         }
+        else if (sofaCfg)
+        {
+            plain = new Plain(); new Random(12).NextBytes(plain.D); slots[3, 0] = plain;
+            exp[2] = true;
+            var sdrom = new Rom(); sdrom.Fill(0x4000, 0x8000, 6); sdrom.D[0x4000] = (byte)'A'; sdrom.D[0x4001] = (byte)'B'; slots[2, 1] = sdrom;
+            sdMap = new Mapper(32, 11); slots[2, 3] = sdMap;
+            sub[2] = 0xF0;
+        }
         else
         {
             plain = new Plain(); new Random(12).NextBytes(plain.D); slots[3, 0] = plain;
         }
-        a8 = 0xF0;                  // ページ 0/1 = 0 (BIOS/BASIC), 2/3 = 3-0 (RAM)
+        a8 = (byte)(sofaCfg ? 0xA0 : 0xF0);                  // ページ 0/1 = 0 (BIOS/BASIC), 2/3 = 3-0 (RAM)
         cpu.ReadHook = Read; cpu.WriteHook = Write;
         cpu.In = In; cpu.Out = Out; cpu.Trap = Bios;
         for (int i = 0; i < bin.Length - 7; i++) Write(start + i, bin[7 + i]);
         // システムの変数
-        byte[] exptbl = { 0x00, 0x00, (byte)(mapperCfg ? 0x80 : 0x00), 0x80 };
+        byte[] exptbl = { 0x00, 0x00, (byte)(mapperCfg || sofaCfg ? 0x80 : 0x00), 0x80 };
         for (int i = 0; i < 4; i++) { Write(0xFCC1 + i, exptbl[i]); Write(0xFCC5 + i, 0); }
-        Write(0xF343, 0x83); Write(0xF344, 0x83);
+        if (sofaCfg) Write(0xFCC5 + 2, sub[2]);
+        byte ramad = (byte)(sofaCfg ? 0x8E : 0x83); Write(0xF343, ramad); Write(0xF344, ramad);
         Write(0xFAF8, 0x87);        // SUB-ROM = 3-1
         Write(0xFAFC, 0x04);        // VRAM 128KB
         Write(0xFB20, 0x00);        // EXTBIO なし
@@ -231,7 +242,7 @@ public static class Emu
         Check(state == 4, "ESC で BASIC に戻る");
         Check(chgmodLast == 0, "終了時に CHGMOD で元の画面 (SCREEN 0) に戻す");
         Check(PalRgb(4) == 0x117 && PalRgb(15) == 0x777, "終了時にパレットを標準の色に戻す");
-        Check(a8 == 0xF0 && Mapper.Reg[1] == 2, "スロットとマッパーを元に戻す (A8=" + a8.ToString("X2") + " FD=" + Mapper.Reg[1] + ")");
+        Check(a8 == (sofaCfg ? 0xA0 : 0xF0) && Mapper.Reg[1] == 2, "スロットとマッパーを元に戻す (A8=" + a8.ToString("X2") + " FD=" + Mapper.Reg[1] + ")");
         return failures == 0 ? 0 : 1;
     }
 
@@ -249,6 +260,12 @@ public static class Emu
         {
             int e = st + i * 12;
             Console.WriteLine("  slot {0:X2}: kind {1} pages {2} {3} {4} {5}", Read(e), Read(e + 1), cls[Read(e + 2)], cls[Read(e + 3)], cls[Read(e + 4)], cls[Read(e + 5)]);
+        }
+        if (sofaCfg)
+        {
+            Check(total == 576, "合計 576KB (本体 64 + マッパー 512)");
+            Check(SlotCls(0x8E) == "MAP MAP MAP MAP" && SlotCls(0x83) == "RAM RAM RAM RAM", "メモリマップ: 2-3 = マッパー, 3-0 = RAM");
+            return;
         }
         if (mapperCfg)
         {
@@ -286,6 +303,18 @@ public static class Emu
     {
         int varEnd = Sym("var_end");
         var list = new List<byte>();
+        if (sofaCfg)
+        {
+            for (int o = 0; o < sdMap.D.Length; o++)
+            {
+                int seg = o >> 14, off = o & 0x3FFF;
+                if (seg == 1 && off >= 0x1000 && off < varEnd - 0x8000) continue;
+                if (seg == 0 && off < 0x400) continue;
+                list.Add(sdMap.D[o]);
+            }
+            list.AddRange(plain.D);
+            return list.ToArray();
+        }
         if (mapperCfg)
         {
             for (int o = 0; o < mainMap.D.Length; o++)
@@ -333,7 +362,7 @@ public static class Emu
         else
         {
             int fu = Peek16(Sym("ferr_unit"));
-            if (passCfg) { Check(errs == 0 && stat.ToString() == "1111" + "11111111", "誤りなし: 全部 OK (" + errs + ")"); return; }
+            if (passCfg) { Check(errs == 0 && stat.ToString().Trim('1', sofaCfg ? '4' : '1') == "", "誤りなし: 全部 OK (" + errs + ")" + (sofaCfg ? " (3-0 のページ 2/3 は窓がないので飛ばす)" : "")); return; }
             Check(errs == 3, "VRAM の誤り 3 回 (AA, 00, アドレス でビット 2 が 1 のまま) (" + errs + ")");
             Check((Read(fu) & 0x7F) == 6 && Read(fu + 2) == 5 && Peek16(Sym("ferr_off")) == 0x1A3F && Read(Sym("ferr_w")) == 0xAA && Read(Sym("ferr_r")) == 0xAE,
                 string.Format("最初の誤り = VRAM +15A3F W:AA R:AE (block {0} +{1:X4} W:{2:X2} R:{3:X2})", Read(fu + 2), Peek16(Sym("ferr_off")), Read(Sym("ferr_w")), Read(Sym("ferr_r"))));
@@ -378,6 +407,7 @@ public static class Emu
                 if (cpu.A == 7) Array.Clear(vram, 0, vram.Length);
                 break;
             case 0x00A2: chput.Append((char)cpu.A); break;                             // CHPUT
+            case 0x009F: cpu.A = 13; Console.WriteLine("CHPUT so far: " + chput.ToString().Replace("\r", "").Replace("\n", " / ")); break;    // CHGET (デバッグ版)
             case 0x0156: break;                                                        // KILBUF
             default: return false;
         }

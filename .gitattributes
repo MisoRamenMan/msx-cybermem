@@ -1,0 +1,2 @@
+# MSX の BASIC は CR+LF で行を区切るので、.BAS の改行は git に変えさせない
+*.BAS -text

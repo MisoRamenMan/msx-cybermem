@@ -29,6 +29,7 @@ ENASLT      equ 0024h
 MSXVER      equ 002Dh
 CGTABL      equ 0004h
 CHGMOD      equ 005Fh
+CHGET       equ 009Fh
 CHPUT       equ 00A2h
 KILBUF      equ 0156h
 RAMAD2      equ 0F343h
@@ -157,8 +158,22 @@ MAXDEV      equ 6
         db a_stp, a_c, a_ri, a_ro
         endm
 
+; デバッグ版 (build.ps1 -Debug): 起動してから画面を切り替えるまでの段階と、調べているスロットを文字で出す
+        macro DBG ch
+        ifdef DEBUG
+        push    af
+        ld      a,ch
+        call    dbg_put
+        pop     af
+        endif
+        endm
+
         org     9000h - 7
+        ifdef DEBUG
+        output  "build/debug/CYBERMEM.BIN"
+        else
         output  "build/CYBERMEM.BIN"
+        endif
         db      0FEh
         dw      9000h
         dw      prog_end - 1
@@ -189,11 +204,19 @@ start:
 .vok:
         ld      a,(SCRMOD)
         ld      (orig_mode),a
+        DBG 'I'
         call    sys_info
+        DBG 'M'
         call    get_mapsup
+        DBG 'P'
         call    cur_p1slot
+        DBG 'L'
         call    scan_slots
+        DBG 'U'
         call    build_units
+        ifdef DEBUG
+        call    dbg_end
+        endif
         ld      a,7
         call    CHGMOD
         di
@@ -396,6 +419,9 @@ scan_slots:
 
 ; A = スロット, IX = 表の項目
 probe_slot:
+        ifdef DEBUG
+        call    dbg_slot
+        endif
         ld      (ix+S_ID),a
         ld      (cur_id),a
         ld      hl,EXPTBL               ; メイン ROM (BIOS / BASIC)
@@ -413,7 +439,8 @@ probe_slot:
         call    blank_chk
         jr      z,.p1
         ld      (ix+S_PG+0),CLS_ROM
-.p1:    ld      hl,4000h
+.p1:    DBG 'b'
+        ld      hl,4000h
         call    peek
         cp      'A'
         jr      nz,.p1n
@@ -436,15 +463,18 @@ probe_slot:
         call    blank_chk
         jr      z,.p2
         ld      (ix+S_PG+1),CLS_ROM
-.p2:    ld      hl,8000h
+.p2:    DBG 'c'
+        ld      hl,8000h
         call    blank_chk
         jr      z,.p3
         ld      (ix+S_PG+2),CLS_ROM
-.p3:    ld      hl,0C000h
+.p3:    DBG 'd'
+        ld      hl,0C000h
         call    blank_chk
         jr      z,.ram
         ld      (ix+S_PG+3),CLS_ROM
-.ram:   ; ページ 3 が RAM なら RAM のカートリッジ (マッパーなど)。ROM のカートリッジのページ 3 には
+.ram:   DBG 'r'
+        ; ページ 3 が RAM なら RAM のカートリッジ (マッパーなど)。ROM のカートリッジのページ 3 には
         ; バンク切り替えのレジスタがないので、書いて確かめても安全
         ld      a,(cur_id)
         ld      hl,RAMAD3
@@ -455,7 +485,8 @@ probe_slot:
         call    sa_run
         or      a
         ret     z
-.isram: ld      a,(cur_id)
+.isram: DBG 'm'
+        ld      a,(cur_id)
         call    map_count
         cp      1
         jr      z,.plain
@@ -478,7 +509,8 @@ probe_slot:
         ld      (ix+S_PG+2),a
         ld      (ix+S_PG+3),a
         ret
-.plain: ld      (ix+S_KIND),1
+.plain: DBG 'q'
+        ld      (ix+S_KIND),1
         ld      e,08h                   ; ページ 3
         push    de
         ld      hl,0010h
@@ -489,13 +521,15 @@ probe_slot:
         or      a
         jr      z,.q1
         set     0,e
-.q1:    push    de
+.q1:    DBG 'w'
+        push    de
         ld      hl,4010h
         call    wr_test
         pop     de
         jr      nz,.q2
         set     1,e
-.q2:    ld      a,(cur_id)
+.q2:    DBG 'x'
+        ld      a,(cur_id)
         ld      hl,RAMAD2
         cp      (hl)
         jr      z,.q2y
@@ -3470,6 +3504,66 @@ s_w:        db "  W:", 0
 s_r:        db " R:", 0
 s_paren:    db "  (", 0
 s_errs:     db " ERRORS)", 0
+
+        ifdef DEBUG
+; A を 1 文字出す (レジスタはすべて守る)
+dbg_put:
+        push    bc
+        push    de
+        push    hl
+        push    ix
+        push    iy
+        call    CHPUT
+        pop     iy
+        pop     ix
+        pop     hl
+        pop     de
+        pop     bc
+        di
+        ret
+; 改行して A (スロット) を 16 進 2 桁と ":" で出す
+dbg_slot:
+        push    af
+        push    af
+        ld      a,13
+        call    dbg_put
+        ld      a,10
+        call    dbg_put
+        pop     af
+        push    af
+        rrca
+        rrca
+        rrca
+        rrca
+        call    dbg_hex
+        pop     af
+        call    dbg_hex
+        ld      a,':'
+        call    dbg_put
+        pop     af
+        ret
+dbg_hex:
+        and     15
+        add     a,'0'
+        cp      '9' + 1
+        jr      c,.o
+        add     a,7
+.o:     jp      dbg_put
+; 調べ終わり: "OK" を出してキーを待つ (写真を撮れるように)
+dbg_end:
+        ld      hl,dbg_s_ok
+.l:     ld      a,(hl)
+        or      a
+        jr      z,.k
+        call    dbg_put
+        inc     hl
+        jr      .l
+.k:     ei
+        call    CHGET
+        di
+        ret
+dbg_s_ok:   db 13, 10, "SCAN OK. PRESS A KEY", 0
+        endif
 
 save_sp:    dw 0
 prog_end:
