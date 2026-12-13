@@ -2,7 +2,7 @@
 
 **English** | [日本語](README.ja.md)
 
-Version 1.0.1 — download the disk image from [Releases](https://github.com/MisoRamenMan/msx-cybermem/releases).
+Version 1.0.2 — download the disk image from [Releases](https://github.com/MisoRamenMan/msx-cybermem/releases).
 
 A visual memory checker for MSX2 and later. Instead of making you add up mapper segments or banks in your head, it shows how much memory you have as plain kilobytes, for example 64KB for the internal RAM and 512KB for a mapper cartridge, and it runs a MEMTEST-style pattern test on all of it.
 The futuristic HUD screen runs in SCREEN 7 (512×212). Verified on a real Sony HB-F1XV (MSX2+).
