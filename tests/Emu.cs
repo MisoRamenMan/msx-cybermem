@@ -69,6 +69,11 @@ public static class Emu
     static StringBuilder chput = new StringBuilder();
     const ushort Sentinel = 0xFFFE;
     static int failures;
+    // 漢字 ROM (JIS 第 1 水準)。中身は Windows の MS ゴシックで 16x16 を作る
+    static bool kanjiRom = true;
+    static int kjAddr, kjIdx;
+    static Dictionary<int, byte[]> kjCache = new Dictionary<int, byte[]>();
+    static int wantSkin, skinPressed, skinFrame;
 
     static void Check(bool ok, string what)
     {
@@ -105,8 +110,10 @@ public static class Emu
         passCfg = cfg.StartsWith("pass") || sofaCfg;     // pass = 壊れたところのない 64KB 機 (FM なし)、passfm = FM あり
         fmCfg = cfg != "pass" && !sofaCfg;
         vramFault = cfg == "plain";     // マッパーのない本体では VRAM を 1 か所壊しておく
+        if (args.Length >= 4 && args[3].StartsWith("skin=")) wantSkin = int.Parse(args[3].Substring(5));
+        kanjiRom = cfg != "plain";      // マッパーのない本体は漢字 ROM もなし (S を押しても HUD のまま)
         psgReg[7] = 0xB8;
-        string sfx = mapperCfg ? "" : "-" + cfg;
+        string sfx = (mapperCfg ? "" : "-" + cfg) + (wantSkin > 0 && kanjiRom ? "-skin" + wantSkin : "");
         int start = bin[1] | bin[2] << 8, end = bin[3] | bin[4] << 8, exec = bin[5] | bin[6] << 8;
         Console.WriteLine("CYBERMEM.BIN: {0:X4}-{1:X4} exec {2:X4} ({3} bytes), machine = {4}", start, end, exec, bin.Length - 7, cfg);
 
@@ -163,9 +170,9 @@ public static class Emu
         cpu.PC = (ushort)exec;
 
         int idle = Sym("wait_frame");
-        int state = 0, stateFrame = 0;
+        int state = wantSkin > 0 ? 10 : 0, stateFrame = 0;
         byte[] before = null;
-        bool shotTest = false;
+        bool shotTest = false, shotTest2 = false;
        
         long steps = 0;
         int lastFrame = -1;
@@ -183,6 +190,23 @@ public static class Emu
             bool atIdle = cpu.PC >= idle && cpu.PC < idle + 5;      // wait_frame は待ち受けの画面からしか呼ばない
             switch (state)
             {
+                case 10:    // 外装を選ぶ (待ち受けに来るたびに S を押す)
+                    if (atIdle)
+                    {
+                        if (skinPressed == wantSkin)
+                        {
+                            int sk = Read(Sym("skin"));
+                            if (kanjiRom) Check(sk == wantSkin, "S で外装が変わる (" + sk + ")");
+                            else Check(sk == 0 && Read(Sym("kj_ok")) == 0, "漢字 ROM がなければ S を押しても HUD のまま");
+                            state = 0;
+                        }
+                        else { keys[5] |= 1; skinFrame = frame; skinPressed++; state = 11; }
+                    }
+                    break;
+                case 11:
+                    if (frame - skinFrame == 4) keys[5] &= 0xFE;
+                    if (frame - skinFrame == 6) state = 10;
+                    break;
                 case 0:     // 起動して待っているところ
                     if (cpu.PC == idle || atIdle)
                     {
@@ -201,6 +225,7 @@ public static class Emu
                     {
                         int done = Peek16(Sym("done")), total = Peek16(Sym("total_u"));
                         if (!shotTest && total > 0 && done * 100 / total >= 30) { shotTest = true; Render(Path.Combine(outDir, "preview-test" + sfx + ".png")); }
+                        if (!shotTest2 && total > 0 && done * 100 / total >= 45) { shotTest2 = true; Render(Path.Combine(outDir, "preview-test2" + sfx + ".png")); }
                         if (Read(Sym("res_anim")) == 1)
                         {
                             if (passFrame < 0) passFrame = frame;
@@ -216,7 +241,7 @@ public static class Emu
                             { int nz = 0; for (int a = 0xD400; a < 0x20000; a++) if (vram[a] != 0) nz++; Check(nz == 0, "テストのあとは画面の外の VRAM を 0 に戻す (0 でない " + nz + " バイト)"); }
                             CheckResults(before);
                             Check(dispRegWrites == dispRegAtIdle, "テスト中は表示の位置・同期の VDP レジスタ (R#9, R#18, R#23) を書かない (" + (dispRegWrites - dispRegAtIdle) + " 回)");
-                            if (Environment.GetEnvironmentVariable("PROF") == "1") { var labs = new List<KeyValuePair<int,string>>(); foreach (var kv in syms) if (!kv.Key.Contains(".") && kv.Value >= 0x9000 && kv.Value < 0xC000) labs.Add(new KeyValuePair<int,string>(kv.Value, kv.Key)); labs.Sort((x, y) => x.Key.CompareTo(y.Key)); var tot = new Dictionary<string,int>(); int all = 0; foreach (var kv in prof) { string nm = kv.Key < 0x9000 ? "BIOS/other" : "?"; foreach (var l in labs) { if (l.Key <= kv.Key) nm = l.Value; else break; } int t0; tot.TryGetValue(nm, out t0); tot[nm] = t0 + kv.Value; all += kv.Value; } var lst = new List<KeyValuePair<string,int>>(tot); lst.Sort((x, y) => y.Value.CompareTo(x.Value)); for (int i = 0; i < Math.Min(14, lst.Count); i++) Console.WriteLine(string.Format("  prof {0,-14} {1,5:F1}%", lst[i].Key, lst[i].Value * 100.0 / all)); }
+                            if (Environment.GetEnvironmentVariable("PROF") == "1") { var labs = new List<KeyValuePair<int,string>>(); foreach (var kv in syms) if (!kv.Key.Contains(".") && kv.Value >= 0x8800 && kv.Value < 0xD000) labs.Add(new KeyValuePair<int,string>(kv.Value, kv.Key)); labs.Sort((x, y) => x.Key.CompareTo(y.Key)); var tot = new Dictionary<string,int>(); int all = 0; foreach (var kv in prof) { string nm = kv.Key < 0x8800 ? "BIOS/other" : "?"; foreach (var l in labs) { if (l.Key <= kv.Key) nm = l.Value; else break; } int t0; tot.TryGetValue(nm, out t0); tot[nm] = t0 + kv.Value; all += kv.Value; } var lst = new List<KeyValuePair<string,int>>(tot); lst.Sort((x, y) => y.Value.CompareTo(x.Value)); for (int i = 0; i < Math.Min(14, lst.Count); i++) Console.WriteLine(string.Format("  prof {0,-14} {1,5:F1}%", lst[i].Key, lst[i].Value * 100.0 / all)); }
                             pal4BeforeTheme = PalRgb(4);
                             state = 3; stateFrame = frame;
                         }
@@ -298,17 +323,17 @@ public static class Emu
         return "(none)";
     }
 
-    // RAM の中身 (プログラム・変数 9000h-var_end と、退避場所・スタック C000h-C3FFh は除く)
+    // RAM の中身 (プログラム・変数 start-var_end と、退避場所・スタック C000h-C3FFh は除く)
     static byte[] Snapshot()
     {
-        int varEnd = Sym("var_end");
+        int varEnd = Sym("var_end"), load = Sym("start");
         var list = new List<byte>();
         if (sofaCfg)
         {
             for (int o = 0; o < sdMap.D.Length; o++)
             {
                 int seg = o >> 14, off = o & 0x3FFF;
-                if (seg == 1 && off >= 0x1000 && off < varEnd - 0x8000) continue;
+                if (seg == 1 && off >= load - 0x8000 && off < varEnd - 0x8000) continue;
                 if (seg == 0 && off < 0x400) continue;
                 list.Add(sdMap.D[o]);
             }
@@ -320,7 +345,7 @@ public static class Emu
             for (int o = 0; o < mainMap.D.Length; o++)
             {
                 int seg = o >> 14, off = o & 0x3FFF;
-                if (seg == 1 && off >= 0x1000 && off < varEnd - 0x8000) continue;
+                if (seg == 1 && off >= load - 0x8000 && off < varEnd - 0x8000) continue;
                 if (seg == 0 && off < 0x400) continue;
                 list.Add(mainMap.D[o]);
             }
@@ -330,7 +355,7 @@ public static class Emu
         {
             for (int a = 0; a < 65536; a++)
             {
-                if (a >= 0x9000 && a < varEnd) continue;
+                if (a >= load && a < varEnd) continue;
                 if (a >= 0xC000 && a < 0xC400) continue;
                 list.Add(plain.D[a]);
             }
@@ -424,6 +449,7 @@ public static class Emu
             case 0xAA: return ppiC;
             case 0xA2: return psgReg[psgSel];
             case 0x98: return vram[vptr++ & 0x1FFFF];
+            case 0xD9: if (!kanjiRom) return 0xFF; return KanjiGlyph(kjAddr)[kjIdx++ & 31];
             case 0x99:
                 latch = -1;
                 switch (vreg[15] & 15)
@@ -445,6 +471,8 @@ public static class Emu
         switch (p)
         {
             case 0xA8: a8 = v; break;
+            case 0xD8: kjAddr = (kjAddr & 0xFC0) | (v & 0x3F); kjIdx = 0; break;
+            case 0xD9: kjAddr = (kjAddr & 0x3F) | (v & 0x3F) << 6; kjIdx = 0; break;
             case 0xAA: ppiC = v; break;
             case 0x98: { int va = vptr++ & 0x1FFFF; int vb = ((vreg[2] >> 5) & 1) * 0x10000; if (va >= vb && va < vb + 0xD400) visWrites++; vram[va] = v; break; }
             case 0x99:
@@ -576,6 +604,32 @@ public static class Emu
             bmp.Save(file, ImageFormat.Png);
         }
         Console.WriteLine("wrote " + file);
+    }
+
+    // 漢字 ROM の番号 (0-4095) -> 32 バイト (左上 8, 右上 8, 左下 8, 右下 8)
+    static byte[] KanjiGlyph(int n)
+    {
+        byte[] g;
+        if (kjCache.TryGetValue(n, out g)) return g;
+        g = new byte[32];
+        int m = n < 1024 ? n : n + 512, ku = m / 96, ten = m % 96;
+        if (ku >= 1 && ku <= 47 && ten >= 1 && ten <= 94)
+        {
+            string ch = Encoding.GetEncoding(51932).GetString(new byte[] { (byte)(0xA0 + ku), (byte)(0xA0 + ten) });
+            using (var bmp = new Bitmap(16, 16))
+            using (var gr = Graphics.FromImage(bmp))
+            using (var font = new Font("MS Gothic", 16f, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                gr.TextRenderingHint = TextRenderingHint.SingleBitPerPixelGridFit;
+                gr.Clear(Color.Black);
+                gr.DrawString(ch, font, Brushes.White, -2, 0, StringFormat.GenericTypographic);
+                for (int y = 0; y < 16; y++)
+                    for (int x = 0; x < 16; x++)
+                        if (bmp.GetPixel(x, y).R > 128) g[(y < 8 ? 0 : 16) + (x < 8 ? 0 : 8) + (y & 7)] |= (byte)(0x80 >> (x & 7));
+            }
+        }
+        kjCache[n] = g;
+        return g;
     }
 
     // BIOS フォントの代わり (Consolas)。左 6 ドットに収める

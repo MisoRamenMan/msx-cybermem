@@ -10,10 +10,11 @@
 ;   - C で配色 (紫 / シアン / アンバー)、ESC で BASIC に戻る
 ;
 ;  起動 (Disk BASIC / Nextor の BASIC):
-;     CLEAR 200,&H8FFF : BLOAD "MEMCHK.BIN",R
+;     CLEAR 200,&H87FF : BLOAD "CYBERMEM.BIN",R
 ;
 ;  メモリの使い方:
-;     9000h-      このプログラムと変数 (ページ 2)
+;     8800h-      このプログラムと変数 (ページ 2)
+;     C400h-      琥珀のスキンと漢字の文字列 (ページ 3。テストではその場で退避して調べる)
 ;     C100h-C1FFh テスト中に 256 バイトを退避する場所 (ページ 3)
 ;     C200h-C3FFh 自前のスタック (ページ 3)
 ;  テストは割り込みを止めたまま (DI) 行う。テストする RAM の窓は
@@ -122,10 +123,11 @@ U_SKIP      equ 5           ; 調べられない (よそのスロットのペー
 U_VRAM      equ 6
 
 E_NONE      equ 0
-E_CODE      equ 1           ; このプログラム (9000h-var_end) のあるところ
+E_CODE      equ 1           ; このプログラム (LOAD-var_end) のあるところ
 E_P3        equ 2           ; C000h-C3FFh (退避場所・スタック)
 E_P3X       equ 3           ; E_P3 + FF00h-FFFFh (拡張スロットの FFFFh はスロットの選択)
-EX_LO       equ (9000h - 8000h) >> 8
+LOAD        equ 8800h       ; 読み込む番地 (CLEAR 200,&H87FF)
+EX_LO       equ (LOAD - 8000h) >> 8
 EX_HI       equ (var_end - 8000h + 255) >> 8
 
 ST_NONE     equ 0
@@ -168,14 +170,14 @@ MAXDEV      equ 6
         endif
         endm
 
-        org     9000h - 7
+        org     LOAD - 7
         ifdef DEBUG
         output  "build/debug/CYBERMEM.BIN"
         else
         output  "build/CYBERMEM.BIN"
         endif
         db      0FEh
-        dw      9000h
+        dw      LOAD
         dw      prog_end - 1
         dw      start
 
@@ -206,6 +208,7 @@ start:
         ld      (orig_mode),a
         DBG 'I'
         call    sys_info
+        call    kj_detect
         DBG 'M'
         call    get_mapsup
         DBG 'P'
@@ -254,6 +257,8 @@ idle:
         jp      nz,quit
         bit     1,a
         jr      nz,.test
+        bit     4,a
+        jr      nz,.skin
         bit     2,a
         jr      z,idle
         ld      a,(theme)
@@ -265,6 +270,18 @@ idle:
         call    apply_theme
         jr      idle
 .test:  call    run_test
+        jr      idle
+.skin:  ld      a,(kj_ok)               ; 漢字 ROM がなければ HUD だけ
+        or      a
+        jr      z,idle
+        ld      a,(skin)
+        inc     a
+        cp      3
+        jr      c,.s
+        xor     a
+.s:     ld      (skin),a
+        call    apply_theme
+        call    draw_all
         jr      idle
 
 ; ---------------------------------------------------------------------------
@@ -1731,6 +1748,9 @@ hmmm_10:    dw 0, 256, 0, 0, 512, 212
 
 ; テスト完了の演出: 100% → PASS (誤りがあれば FAIL) を点滅させて間をつくる
 result_anim:
+        ld      a,(skin)
+        or      a
+        jp      nz,sk_result
         call    center_pct              ; done = total なので 100%
         ld      b,40
         call    wait_n
@@ -1879,6 +1899,13 @@ fmt_err:
 ; ###########################################################################
 ;  画面
 draw_all:
+        ld      a,(skin)
+        or      a
+        jp      nz,sk_draw_all
+        ld      hl,RCX
+        ld      (bm_cx),hl
+        ld      a,RCY - 14
+        ld      (bm_y),a
         FILLR   0, 0, 512, 212, C_BG
         ld      hl,0                    ; 方眼 (32 ドット x 16 ライン)
 .gx:    ld      (rx),hl
@@ -1918,24 +1945,7 @@ draw_all:
         ld      hl,s_ready
         ld      a,C_ACC2
         call    status
-        call    sb_init
-        ld      a,(msxver)
-        ld      de,s_msx2p
-        cp      2
-        jr      z,.mv
-        ld      de,s_msxtr
-        cp      3
-        jr      z,.mv
-        ld      de,s_msx2
-.mv:    call    sb_str
-        ld      de,s_slash
-        call    sb_str
-        ld      a,(vdpid)
-        ld      de,s_v9958
-        cp      2
-        jr      z,.vd
-        ld      de,s_v9938
-.vd:    call    sb_str
+        call    mach_str
         ld      hl,490
         ld      (tcx),hl
         ld      a,8
@@ -2018,8 +2028,34 @@ draw_all:
         FILLR   504, 202, 2, 7, C_ACC
         ret
 
+; 本体と VDP の文字 -> sbuf
+mach_str:
+        call    sb_init
+        ld      a,(msxver)
+        ld      de,s_msx2p
+        cp      2
+        jr      z,.mv
+        ld      de,s_msxtr
+        cp      3
+        jr      z,.mv
+        ld      de,s_msx2
+.mv:    call    sb_str
+        ld      de,s_slash
+        call    sb_str
+        ld      a,(vdpid)
+        ld      de,s_v9958
+        cp      2
+        jr      z,.vd
+        ld      de,s_v9938
+.vd:    jp      sb_str
+
 ; HL = 文, A = 色 (見出しの下の行)
 status:
+        ld      c,a
+        ld      a,(skin)
+        or      a
+        ld      a,c
+        jp      nz,sk_status
         push    hl
         push    af
         FILLR   24, 19, 344, 8, C_BG
@@ -2034,6 +2070,21 @@ status:
 
 ; HL = 文, A = 色 (いちばん下の帯)
 footer:
+        ld      c,a
+        ld      a,(skin)
+        or      a
+        ld      a,c
+        jp      nz,sk_footer
+        ld      a,(kj_ok)               ; 漢字 ROM があれば [S] SKIN も出す
+        or      a
+        jr      z,.f
+        ld      de,s_foot
+        or      a
+        sbc     hl,de
+        add     hl,de
+        jr      nz,.f
+        ld      hl,s_foot_s
+.f:     ld      a,c
         push    hl
         push    af
         FILLR   0, FOOT_Y - 1, 512, 1, C_LINE
@@ -2106,6 +2157,11 @@ dev_color:
 
 ; IX = 単位, A = 色
 draw_unit:
+        ld      b,a
+        ld      a,(skin)
+        or      a
+        ld      a,b
+        jp      nz,sk_unit
         ld      (a_col),a
         ld      l,(ix+U_S)
         ld      h,(ix+U_S+1)
@@ -2175,6 +2231,9 @@ center_clear:
         ret
 
 center_idle:
+        ld      a,(skin)
+        or      a
+        jp      nz,sk_center_idle
         call    center_clear
         ld      hl,s_total
         ld      a,C_DIM
@@ -2198,6 +2257,9 @@ center_idle:
         jp      text_mid
 
 center_pass:
+        ld      a,(skin)
+        or      a
+        jp      nz,sk_center_pass
         call    center_clear
         call    sb_init
         ld      de,s_pass
@@ -2225,6 +2287,9 @@ center_pass:
         jp      center_pct
 
 center_pct:
+        ld      a,(skin)
+        or      a
+        jp      nz,sk_center_pct
         FILLR   RCX - 56, RCY - 15, 112, 23, C_BG
         call    calc_pct
         ld      l,a
@@ -2319,11 +2384,11 @@ big_mid:
         srl     h
         rr      l
         ex      de,hl
-        ld      hl,RCX
+        ld      hl,(bm_cx)
         or      a
         sbc     hl,de
         ld      (bx),hl
-        ld      a,RCY - 14
+        ld      a,(bm_y)
         ld      (by),a
         ld      hl,(bnum)
 .dl:    ld      a,(hl)
@@ -2341,7 +2406,8 @@ big_mid:
         jr      .dl
 .sf:    ld      hl,(bx)
         ld      (tx),hl
-        ld      a,RCY - 1
+        ld      a,(bm_y)
+        add     a,13
         ld      (ty),a
         ld      a,(sfx_col)
         ld      (tcol),a
@@ -2403,6 +2469,9 @@ text_mid:
 ; ---------------------------------------------------------------------------
 ;  右の欄: スロット別の容量とメモリマップ
 draw_slots:
+        ld      a,(skin)
+        or      a
+        jp      nz,sk_slots
         TEXT    PX, 38, C_ACC2, "SLOTS"
         FILLR   PX, 47, 150, 1, C_LINE
         ld      a,(ndev)
@@ -2690,6 +2759,9 @@ apply_theme:
         ld      de,pal_buf
         ld      bc,32
         ldir
+        ld      a,(skin)
+        or      a
+        jr      nz,.sk
         ld      a,(theme)
         ld      l,a
         add     a,a
@@ -2703,9 +2775,35 @@ apply_theme:
         ld      de,pal_buf + 2
         ld      bc,12
         ldir
-        call    rotor_build
+.rb:    call    rotor_build
         ld      hl,pal_buf
         jp      set_pal
+.sk:    dec     a                       ; 外装: 1 つ 14 バイト ((外装 - 1) x 3 + 配色)
+        ld      c,a
+        add     a,a
+        add     a,c
+        ld      c,a
+        ld      a,(theme)
+        add     a,c
+        ld      l,a
+        ld      h,0
+        add     hl,hl
+        ld      d,h
+        ld      e,l
+        add     hl,hl
+        add     hl,hl
+        add     hl,hl
+        or      a
+        sbc     hl,de
+        ld      de,sk_themes
+        add     hl,de
+        ld      de,pal_buf + 2
+        ld      bc,12
+        ldir
+        ld      de,pal_buf + C_OFF * 2
+        ldi
+        ldi
+        jr      .rb
 
 ; 4 フレームに 1 回、回るリングを 1 つ進める
 rotor_tick:
@@ -3358,7 +3456,12 @@ key_state:
         bit     0,a
         jr      nz,.k4
         set     2,c
-.k4:    ld      a,c
+.k4:    ld      a,5
+        call    key_row
+        bit     0,a
+        jr      nz,.k5
+        set     4,c
+.k5:    ld      a,c
         ret
 key_row:
         ld      b,a
@@ -3369,6 +3472,7 @@ key_row:
         in      a,(0A9h)
         ret
 
+        include "skin.asm"
         include "airdeskq.inc"
 
 ; ###########################################################################
@@ -3444,6 +3548,52 @@ themes: ; 背景, 方眼, 線, 明るい色, 2 番目の色, 薄い文字
         PAL 7,4,1
         PAL 7,6,2
         PAL 5,4,3
+; 外装の配色: 背景, 方眼, 線, 明るい色, 2 番目の色, 薄い文字, 消えている区画
+sk_themes:
+        ; 接続端末: 赤橙 / 紫 / 青
+        PAL 1,0,0
+        PAL 2,0,0
+        PAL 4,1,0
+        PAL 7,3,0
+        PAL 7,5,1
+        PAL 5,3,2
+        PAL 2,1,1
+        PAL 1,0,1
+        PAL 2,0,2
+        PAL 4,1,4
+        PAL 7,2,6
+        PAL 7,5,7
+        PAL 5,3,5
+        PAL 2,1,2
+        PAL 0,0,1
+        PAL 0,0,2
+        PAL 1,2,4
+        PAL 2,5,7
+        PAL 5,7,7
+        PAL 3,4,5
+        PAL 1,1,2
+        ; 琥珀: 琥珀 / 緑 / シアン
+        PAL 1,0,0
+        PAL 2,1,0
+        PAL 4,2,0
+        PAL 7,5,0
+        PAL 7,6,3
+        PAL 5,4,2
+        PAL 2,1,0
+        PAL 0,1,0
+        PAL 0,2,0
+        PAL 1,4,1
+        PAL 3,7,2
+        PAL 6,7,5
+        PAL 3,5,3
+        PAL 1,2,1
+        PAL 0,0,1
+        PAL 0,1,2
+        PAL 1,3,4
+        PAL 2,6,7
+        PAL 6,7,7
+        PAL 3,4,5
+        PAL 1,1,2
 std_pal:
         PAL 0,0,0
         PAL 0,0,0
@@ -3469,6 +3619,7 @@ s_scan:     db ">> SCANNING...", 0
 s_done:     db ">> COMPLETE   [SPACE] RETEST   [ESC] EXIT", 0
 s_abort:    db ">> ABORTED", 0
 s_foot:     db "[SPACE] RUN TEST     [C] COLOR     [ESC] EXIT", 0
+s_foot_s:   db "[SPACE] RUN TEST   [C] COLOR   [S] SKIN   [ESC] EXIT", 0
 s_foot_test: db "TESTING...   [ESC] ABORT", 0
 s_noerr:    db "ALL MEMORY OK - NO ERRORS", 0
 s_result:   db "TEST RESULT", 0
@@ -3566,7 +3717,7 @@ dbg_s_ok:   db 13, 10, "SCAN OK. PRESS A KEY", 0
         endif
 
 save_sp:    dw 0
-prog_end:
+code_end:
 
 ; ###########################################################################
 ;  変数 (起動時に 0 にする)
@@ -3683,6 +3834,67 @@ sbp:        ds 2
 sbuf:       ds 80
 numbuf:     ds 8
 pal_buf:    ds 32
+skin:       ds 1            ; 0 = HUD, 1 = 接続端末, 2 = 琥珀
+kj_ok:      ds 1            ; 漢字 ROM がある
+kbuf:       ds 32
+krow:       ds 32
+px_first:   ds 1
+k_w:        ds 2
+k_h:        ds 1
+kscl:       ds 1
+k_c:        ds 1
+k_rep:      ds 1
+bm_cx:      ds 2
+bm_y:       ds 1
+stage:      ds 1
+res_kstr:   ds 2
+res_x:      ds 2
+res_y:      ds 1
+stripe_c:   ds 1
+sk_sx:      ds 2
+sk_sy:      ds 1
+sk_sw:      ds 2
+sk_sh:      ds 1
+st_l:       ds 1
+st_i:       ds 2
+st_x:       ds 2
+pl_c:       ds 1
+pl_x:       ds 2
+pl_y:       ds 1
+a_rows:     ds 1
+a_px:       ds 1
+a_py:       ds 1
+a_w:        ds 1
+a_h:        ds 1
+a_lab:      ds 1
+g_idx:      ds 2
+g_last:     ds 1
+ngrp:       ds 1
+grp_dev:    ds 8
+grp_first:  ds 16
+grp_cnt:    ds 16
+grp_y:      ds 8
+b_minh:     ds 1
+b_tier:     ds 2
+g_y:        ds 1
+g_cur:      ds 1
+g_cur2:     ds 1
+g_dev:      ds 1
+g_id:       ds 1
+g_err:      ds 1
+g_lines:    ds 1
+g_px:       ds 1
+g_py:       ds 1
+g_pl:       ds 1
+g_tdy:      ds 1
+g_left:     ds 2
+g_ly:       ds 1
+g_k:        ds 1
+g_n:        ds 1
+g_end:      ds 2
+g_ln:       ds 1
+g_fill:     ds 1
+g_col:      ds 1
 dev_id:     ds MAXDEV
 dev_kb:     ds MAXDEV * 2
 dev_err:    ds MAXDEV
@@ -3692,3 +3904,9 @@ units:      ds UNITSZ * (MAXUNIT + 1)
 var_end:
 
         assert  var_end <= 0C000h
+
+; ページ 3 (C400h から): 琥珀のスキンと外装の漢字の文字列。Disk BASIC の HIMEM (実機 DE6Fh) より十分下に
+        ds      0C400h - $
+        include "skin_b.asm"
+prog_end:
+        assert  prog_end <= 0D000h
