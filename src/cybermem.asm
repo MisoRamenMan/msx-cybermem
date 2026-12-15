@@ -49,7 +49,7 @@ EXTBIO      equ 0FFCAh
 BUF         equ 0C100h
 STACK       equ 0C400h
 
-VERSION     equ "1"         ; 画面の "V1.0"
+VERSION     equ "1"         ; 画面の "V1.1"
 
 ; 色 (パレットは pal_base + 配色で変える)
 C_BG        equ 1
@@ -1941,7 +1941,7 @@ draw_all:
         jr      c,.gy
         ; 見出し
         TEXT    24, 8, C_WHITE, "CYBERMEM"
-        TEXT    96, 8, C_DIM, "V1.0"
+        TEXT    96, 8, C_DIM, "V1.1"
         ld      hl,s_ready
         ld      a,C_ACC2
         call    status

@@ -2,10 +2,10 @@
 
 **English** | [日本語](README.ja.md)
 
-Version 1.0.2 — download the disk image from [Releases](https://github.com/MisoRamenMan/msx-cybermem/releases).
+Version 1.1.0 — download the disk image from [Releases](https://github.com/MisoRamenMan/msx-cybermem/releases).
 
 A visual memory checker for MSX2 and later. Instead of making you add up mapper segments or banks in your head, it shows how much memory you have as plain kilobytes, for example 64KB for the internal RAM and 512KB for a mapper cartridge, and it runs a MEMTEST-style pattern test on all of it.
-The futuristic HUD screen runs in SCREEN 7 (512×212). Verified on a real Sony HB-F1XV (MSX2+).
+The futuristic HUD screen runs in SCREEN 7 (512×212), and two more skins with Japanese kanji labels can be selected with the S key. Verified on a real Sony HB-F1XV (MSX2+).
 
 ![CYBERMEM v1.0 on a real HB-F1XV with a 512KB mapper cartridge](docs/screenshot.png)
 
@@ -30,12 +30,22 @@ The futuristic HUD screen runs in SCREEN 7 (512×212). Verified on a real Sony H
 - **MEMORY MAP:** what is in each slot × page (P0–P3): `BIO` (BIOS), `BAS` (BASIC), `SUB` (SUB-ROM), `DSK` (disk ROM), `FM` (FM-BIOS), `ROM`, `RAM`, `MAP` (memory mapper) and `---` (empty). Empty subslots are not shown.
 - **Themes:** three color themes (purple / cyan / amber).
 
+## Skins
+
+Press **S** to switch between three skins: the HUD ring, **接続端末** ("connection terminal") and **琥珀** ("amber"). Each skin has its own three color themes (C key).
+
+- **接続端末:** red/orange slanted plates, one per 16KB, wired up in columns. The first plate of each slot shows the slot (for example `S23`); the others show the mapper segment, page (`P0`–`P3`) or VRAM block (`V0`–`V7`). On the left: total KB, a phase bar (待機 standby / 接続 connect / 検査 test / 照合 verify / 完了 done) and a hazard-striped progress box.
+- **琥珀:** one row per slot (増設 = cartridge, 主記憶 = internal, 映像 = VRAM) with numbered amber tabs joined by circuit lines, plus RAM and VRAM gauges.
+- In both skins every block goes dark at the start of each pass and lights up again as it is tested. The result is shown in large kanji: **異常なし** (no errors) or **異常検知** (error detected).
+- The kanji are read from the machine's **Kanji ROM** (JIS level 1). Without a Kanji ROM the S key does nothing and the HUD is used.
+
 ## Keys
 
 | Key | Action |
 |---|---|
 | SPACE | Run the test (run it again after it has finished) |
 | C | Change the color theme |
+| S | Change the skin (needs a Kanji ROM) |
 | ESC | Exit to BASIC (during a test, ESC or STOP aborts it) |
 
 ## The test
@@ -66,6 +76,8 @@ Note: only memory mappers (switched with I/O ports FC–FF) are counted. MegaRAM
 RUN"CYBERMEM.BAS"
 ```
 
+If you write your own loader, use `CLEAR 200,&H87FF:BLOAD"CYBERMEM.BIN",R`. Since v1.1.0 the program loads at 8800h (before: 9000h with `CLEAR 200,&H8FFF`), and part of it is placed at C400h–CC5Fh in page 3.
+
 ## Build
 
 On Windows:
@@ -74,7 +86,7 @@ On Windows:
 .\build.ps1 -Test
 ```
 
-This creates `build\CYBERMEM.BIN` and `build\cybermem.dsk`. With `-Test`, it also runs the program in a Z80 emulator on two machine configurations (a 512KB mapper with a deliberately broken RAM bit, and a plain 64KB machine with a broken VRAM bit) and writes the screens to `build\preview-*.png`.
+This creates `build\CYBERMEM.BIN` and `build\cybermem.dsk`. With `-Test`, it also runs the program in a Z80 emulator on two machine configurations (a 512KB mapper with a deliberately broken RAM bit, and a plain 64KB machine with a broken VRAM bit) and writes the screens to `build\preview-*.png`. It also runs the two skins (with a Kanji ROM made from the Windows MS Gothic font) and checks that the S key does nothing without a Kanji ROM. The build converts the sources to EUC-JP before assembling, so the kanji strings become 2-byte codes.
 
 ## License
 
